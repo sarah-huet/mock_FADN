@@ -1,0 +1,12 @@
+Package: mockFADN
+Title: Generate Mock Farm Accountancy Data
+Version: 0.1.0
+Authors@R: person("Sarah", "Huet", email = "38938582+sarah-huet@users.noreply.github.com",
+    role = c("aut", "cre"))
+Description: Summarises farm accountancy records with statistical disclosure
+    controls and generates synthetic cross-sectional or panel data from the
+    resulting aggregate statistics.
+License: All rights reserved
+Encoding: UTF-8
+Imports: stats
+RoxygenNote: 7.3.3
