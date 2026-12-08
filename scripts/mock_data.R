@@ -10,7 +10,7 @@
 #'   \item Loads marginal descriptive statistics (mean/sd/min/max and, for the
 #'         French data, quartiles; level counts for categorical variables).
 #'   \item Loads aggregated dependence statistics computed from confidential
-#'         microdata by \code{inst/scripts/mock_data_dependence_stats.R}
+#'         microdata by \code{scripts/mock_data_dependence_stats.R}
 #'         (correlations, latent farm-size loadings, year-to-year persistence,
 #'         national sample retention rates, nested classifications).
 #'   \item Simulates a rotating farm panel over \code{2010:2020} with
@@ -26,18 +26,17 @@
 #'         per year).
 #'   \item Uses \code{infer_practices()} to retain whole farms so that about
 #'         90\% of farm-years pass the practice inference.
-#'   \item Saves \code{mock_data} with \code{usethis::use_data()} and writes
-#'         Excel files (one per country and year for EU; one folder per year
-#'         and one file per table for France).
+#'   \item Writes Excel files (one per country and year for EU; one folder per
+#'         year and one file per table for France).
 #' }
 #'
 #' @details
 #' ## Inputs
 #' \itemize{
-#'   \item \code{inst/ext_data/French_FADN_desc_stats.xlsx},
-#'         \code{inst/ext_data/EU_FADN_2016_2018_desc_stats.xlsx}: marginal
+#'   \item \code{data/French_FADN_desc_stats.xlsx},
+#'         \code{data/EU_FADN_2016_2018_desc_stats.xlsx}: marginal
 #'         descriptive statistics.
-#'   \item \code{inst/ext_data/mock_dependence_stats_EU_17_21.RData}:
+#'   \item \code{data/mock_dependence_stats_EU_17_21.RData}:
 #'         aggregated dependence statistics (\code{mock_dependence}). French RICA
 #'         variable names cannot be matched to EU-FADN names, so the French mock
 #'         uses the French median parameters (size loading, autocorrelation,
@@ -50,9 +49,7 @@
 #'
 #' ## Outputs
 #' \itemize{
-#'   \item \code{mock_data}: list with \code{fadn_fict} (EU format, one row per
-#'         farm and year) and \code{rica_fict} (French tables, last year).
-#'   \item \code{inst/ext_data/mock_FADN_EU}, \code{inst/ext_data/mock_FADN_FRA}.
+#'   \item \code{data/mock_FADN_EU}, \code{data/mock_FADN_FRA}.
 #' }
 #'
 #' @section Confidentiality / disclosure control:
@@ -60,10 +57,8 @@
 #' are used; no record of the confidential data is copied into the mock.
 #'
 #' @section Dependencies:
-#' Requires \pkg{dplyr}, \pkg{readxl}, \pkg{openxlsx} and \pkg{usethis}.
-#'
-#' @seealso
-#' \code{\link[usethis]{use_data}}
+#' Requires \pkg{dplyr}, \pkg{readxl}, \pkg{openxlsx}, and
+#' \pkg{FADN2Footprint} for the practice-inference selection.
 #'
 #' @keywords internal
 #'
@@ -71,11 +66,40 @@
 
 # Shared settings and helpers ----
 
+if (!file.exists("DESCRIPTION") || !file.exists(file.path("scripts", "helpers.R")) ||
+    !file.exists(file.path("R", "helpers.R")) || !dir.exists("data")) {
+  stop("Run this script from the mock_FADN repository root.")
+}
+source(file.path("scripts", "helpers.R"), local = TRUE)
+required_packages <- c("dplyr", "readxl", "openxlsx", "FADN2Footprint")
+missing_packages <- required_packages[!vapply(
+  required_packages, requireNamespace, logical(1), quietly = TRUE
+)]
+if (length(missing_packages)) {
+  stop("Install required packages first: ", paste(missing_packages, collapse = ", "))
+}
+library(FADN2Footprint)
+
+mock_format <- tolower(Sys.getenv("MOCK_FORMAT", "both"))
+if (!mock_format %in% c("eu", "fra", "both")) {
+  stop("MOCK_FORMAT must be EU, FRA, or both.")
+}
+
 mock_years <- 2010:2020
 target_pass_rate <- 0.9
 
-# Aggregated dependence statistics (see inst/scripts/mock_data_dependence_stats.R)
-load("inst/ext_data/mock_dependence_stats_EU_17_21.RData")
+# Aggregated dependence statistics (see scripts/mock_data_dependence_stats.R)
+dependence_path <- file.path("data", "mock_dependence_stats_EU_17_21.RData")
+if (!file.exists(dependence_path)) {
+  stop(
+    "Missing ", dependence_path,
+    ". Run scripts/mock_data_dependence_stats.R with the required local inputs first."
+  )
+}
+load(dependence_path)
+if (!exists("mock_dependence", inherits = FALSE)) {
+  stop(dependence_path, " does not contain `mock_dependence`.")
+}
 
 # Dependence parameters of one country for h_generate_mock_panel(). Countries
 # without microdata fall back to the median over countries (no copula).
@@ -132,12 +156,14 @@ panel_retention <- function(ids, years) {
 
 # French FADN data ----
 
+if (mock_format %in% c("fra", "both")) {
 ## Upload desc stats ----
 library(readxl)
-file_path = "inst/ext_data/French_FADN_desc_stats.xlsx"
+file_path <- file.path("data", "French_FADN_desc_stats.xlsx")
+if (!file.exists(file_path)) stop("Missing French descriptive statistics: ", file_path)
 
 sheets <- excel_sheets(file_path)
-data_list <- lapply(sheets, function(s) read_excel(file_path, sheet = s))
+data_list <- lapply(sheets, function(s) read_excel(file_path, sheet = s, n_max = 2000))
 names(data_list) <- sheets
 
 ## Generate Mock data ----
@@ -253,10 +279,35 @@ split_years <- function(tabs) {
 
 # Use the A2 conversion + infer_practices() as the source of truth for
 # eligibility, then keep whole farms to reach the target pass rate.
-data("dict_FADN", package = "FADN2Footprint")
-dict_conv <- h_read_dictionary("vignettes/dictionary_conversion_filled_FRA.xlsx")
-converted <- h_pivot_national_fadn(
-  raw_tables = h_stack_yearly_tables(split_years(panel_tabs), year_col = "YEAR"),
+dict_fadn_env <- new.env(parent = emptyenv())
+utils::data("dict_FADN", package = "FADN2Footprint", envir = dict_fadn_env)
+if (!exists("dict_FADN", envir = dict_fadn_env, inherits = FALSE)) {
+  stop("FADN2Footprint does not provide its `dict_FADN` dataset.")
+}
+dict_FADN <- dict_fadn_env$dict_FADN
+
+dict_conv_env <- Sys.getenv("FADN_CONVERSION_DICTIONARY", unset = "")
+dict_conv_candidates <- c(
+  dict_conv_env,
+  file.path("..", "FADN2Footprint", "vignettes",
+            "dictionary_conversion_filled_FRA.xlsx"),
+  file.path("vignettes", "dictionary_conversion_filled_FRA.xlsx")
+)
+dict_conv_candidates <- dict_conv_candidates[nzchar(dict_conv_candidates)]
+dict_conv_matches <- dict_conv_candidates[file.exists(dict_conv_candidates)]
+if (!length(dict_conv_matches)) {
+  stop(
+    "Could not find FADN2Footprint's French conversion dictionary. ",
+    "Set FADN_CONVERSION_DICTIONARY to ",
+    "dictionary_conversion_filled_FRA.xlsx."
+  )
+}
+dict_conv_path <- normalizePath(dict_conv_matches[1], mustWork = TRUE)
+dict_conv <- FADN2Footprint::h_read_dictionary(dict_conv_path)
+converted <- FADN2Footprint::h_pivot_national_fadn(
+  raw_tables = FADN2Footprint::h_stack_yearly_tables(
+    split_years(panel_tabs), year_col = "YEAR"
+  ),
   dict_conversion = dict_conv,
   id_cols = c("IDENT", "YEAR"),
   table_config = list(
@@ -266,9 +317,10 @@ converted <- h_pivot_national_fadn(
   )
 )
 converted$COUNTRY <- "FRA"
-ready <- data_4FADN2Footprint(converted, var_dict = dict_FADN,
-                              id_cols = c("ID", "YEAR", "COUNTRY")) |>
-  infer_practices(overwrite = TRUE)
+ready <- FADN2Footprint::data_4FADN2Footprint(
+  converted, var_dict = dict_FADN, id_cols = c("ID", "YEAR", "COUNTRY")
+) |>
+  FADN2Footprint::infer_practices(overwrite = TRUE)
 
 keep_fr <- select_panel_farms(converted[c("ID", "YEAR")], ready@farm[c("ID", "YEAR")],
                               target_pass_rate, seed = 42)
@@ -282,187 +334,150 @@ message(
   " (target ", round(dep_rica$retention, 3), ")."
 )
 
-
-
-# EU FADN mock data ----
-
-## Upload desc stats ----
-library(readxl)
-file_path = "inst/ext_data/EU_FADN_2016_2018_desc_stats.xlsx"
-
-sheets <- excel_sheets(file_path)
-data_list <- lapply(sheets, function(s) suppressMessages(read_excel(file_path, sheet = s)))
-names(data_list) <- sheets
-
-# Variables required by .parse_input_data() but missing from the sheet (e.g.
-# SE295) come from the aggregated marginals exported with the dependence
-# statistics (inst/scripts/mock_data_dependence_stats.R).
-extra_marg <- mock_dependence$marginals
-extra_marg <- extra_marg[!extra_marg$variable %in% data_list$continuous_vars$variable, , drop = FALSE]
-extra_marg$TF8 <- methods::as(extra_marg$TF8, class(data_list$continuous_vars$TF8))
-extra_marg <- dplyr::semi_join(extra_marg, data_list$continuous_vars, by = c("TF8", "COUNTRY"))
-data_list$continuous_vars <- dplyr::bind_rows(data_list$continuous_vars, extra_marg)
-
-# Zero mass: share of non-zero values per TF8 x COUNTRY (the sheet has no
-# quartiles, so a plain gamma would never give exact zeros)
-nz <- mock_dependence$nonzero_share
-nz$TF8 <- methods::as(nz$TF8, class(data_list$continuous_vars$TF8))
-data_list$continuous_vars <- dplyr::left_join(data_list$continuous_vars, nz,
-                                              by = c("TF8", "COUNTRY", "variable"))
-
-# Farms per year before the infer_practices() selection (about a third of
-# the generated farm-years pass, see below).
-n_per_year <- 1000L
-
-# The EU sheets only report mean/sd/min/max (no quartiles), so distributions
-# are moment-matched (gamma for non-negative variables) within each
-# TF8 x COUNTRY group. Groups are weighted by their number of real farms.
-group_cols <- c("TF8", "COUNTRY")
-group_weights <- data_list$categorical_vars |>
-  dplyr::group_by(variable, TF8, COUNTRY) |>
-  dplyr::summarise(n = sum(count), .groups = "drop") |>
-  dplyr::group_by(TF8, COUNTRY) |>
-  dplyr::summarise(weight = max(n), .groups = "drop") |>
-  as.data.frame()
-
-# Country-specific dependence: copula, size loadings, persistence and
-# retention rate of the national FADN sample
-eu_countries <- unique(data_list$continuous_vars$COUNTRY)
-eu_dependence <- stats::setNames(lapply(eu_countries, build_dependence), eu_countries)
-
-## Generate mock data ----
-fadn_fict <- h_generate_mock_panel(
-  n = n_per_year,
-  years = mock_years,
-  continuous_stats = data_list$continuous_vars,
-  categorical_stats = data_list$categorical_vars,
-  group_cols    = group_cols,
-  group_weights = group_weights,
-  dependence    = eu_dependence,
-  dependence_by = "COUNTRY",
-  cat_lookup    = mock_dependence$cat_lookup,
-  seed = 42
-)
-attr(fadn_fict, "latent") <- NULL
-
-# Independent sampling of every crop variable can create crop records with
-# production but no area, as well as crop types without practice references.
-# Keep the major cereal and forage types used by the validated workflow.
-practice_crop_codes <- c(
-  "CWHTC", "CWHTD", "CBRL", "COAT", "CMZ", "CRYE", "CRICE",
-  "CGRSXRG", "CRG"
-)
-crop_codes <- unique(data_extra$crops$FADN_code_letter)
-
-for (code in crop_codes) {
-  crop_cols <- grep(paste0("^", code, "_"), names(fadn_fict), value = TRUE)
-  if (length(crop_cols) == 0) {
-    next
-  }
-
-  if (!code %in% practice_crop_codes) {
-    for (col in crop_cols) {
-      if (is.numeric(fadn_fict[[col]])) {
-        fadn_fict[[col]][] <- 0
-      }
-    }
-    next
-  }
-
-  area_cols <- intersect(paste0(code, c("_TA", "_A")), names(fadn_fict))
-  if (length(area_cols) == 0) {
-    for (col in crop_cols) {
-      if (is.numeric(fadn_fict[[col]])) {
-        fadn_fict[[col]][] <- 0
-      }
-    }
-    next
-  }
-
-  area_ha <- Reduce(pmax, c(fadn_fict[area_cols], list(na.rm = TRUE)))
-  no_area <- is.na(area_ha) | area_ha <= 0
-  for (col in crop_cols) {
-    if (is.numeric(fadn_fict[[col]])) {
-      fadn_fict[[col]][no_area] <- 0
-    }
-  }
-}
-
-# Certification and mineral-fertilizer inputs are otherwise sampled
-# independently, which creates impossible organic-farm combinations.
-organic_farms <- as.character(fadn_fict$ORGANIC) %in% c("2", "4")
-fadn_fict$INUSE_Q[organic_farms] <- 0
-
-# Use infer_practices() as the source of truth for mock eligibility. Keep
-# whole farms (panels stay complete) so that ~10% of farm-years fail.
-candidate_n <- nrow(fadn_fict)
-practice_ready <- data_4FADN2Footprint(fadn_fict) |>
-  infer_practices(overwrite = TRUE)
-keep_eu <- select_panel_farms(fadn_fict[c("ID", "YEAR")],
-                              practice_ready@farm[c("ID", "YEAR")],
-                              target_pass_rate, seed = 42)
-valid_rows <- paste(practice_ready@farm$ID, practice_ready@farm$YEAR)
-
-fadn_fict <- fadn_fict[fadn_fict$ID %in% keep_eu, , drop = FALSE]
-rownames(fadn_fict) <- NULL
-
-if (nrow(fadn_fict) == 0) {
-  stop("No EU mock farms were retained; refusing to save empty mock data.")
-}
-
-pass_rate <- mean(paste(fadn_fict$ID, fadn_fict$YEAR) %in% valid_rows)
-message(
-  nrow(fadn_fict), " of ", candidate_n, " generated EU mock farm-years retained (",
-  length(keep_eu), " farms); ", round(pass_rate * 100, 1), "% pass infer_practices()."
-)
-retention_check <- do.call(rbind, lapply(split(fadn_fict, fadn_fict$COUNTRY), function(d) {
-  cty <- d$COUNTRY[1]
-  data.frame(COUNTRY = cty, mock = panel_retention(d$ID, d$YEAR),
-             target = eu_dependence[[cty]]$retention)
-}))
-print(retention_check)
-
-# export data ----
-
-mock_data <- list(
-  'rica_fict' = rica_fict,
-  'fadn_fict' = fadn_fict
-)
-
-usethis::use_data(mock_data, overwrite = T)
-
-## Excel files ----
-# EU set: one file per country and year, all in one folder
-eu_dir <- "inst/ext_data/mock_FADN_EU"
-old_eu_files <- list.files(eu_dir, pattern = "\\.xlsx$", full.names = TRUE)
-if (length(old_eu_files) > 0 && !all(file.remove(old_eu_files))) {
-  stop("Could not remove outdated EU mock Excel files.")
-}
-if (!dir.exists(eu_dir) && !dir.create(eu_dir, recursive = TRUE)) {
-  stop("Could not create the EU mock output directory.")
-}
-for (cty in unique(fadn_fict$COUNTRY)) {
-  for (yr in unique(fadn_fict$YEAR[fadn_fict$COUNTRY == cty])) {
-    openxlsx::write.xlsx(
-      fadn_fict[fadn_fict$COUNTRY == cty & fadn_fict$YEAR == yr, , drop = FALSE],
-      file.path(eu_dir, paste0("FADN_", cty, "_", yr, ".xlsx"))
-    )
-  }
-}
-
-# French set: one subfolder per year, one file per table
-fr_dir <- "inst/ext_data/mock_FADN_FRA"
-old_fr_files <- list.files(fr_dir, pattern = "\\.xlsx$", recursive = TRUE, full.names = TRUE)
-if (length(old_fr_files) > 0 && !all(file.remove(old_fr_files))) {
-  stop("Could not remove outdated French mock Excel files.")
-}
+fr_dir <- file.path("data", "mock_FADN_FRA")
 for (yr in names(rica_fict_years)) {
   year_dir <- file.path(fr_dir, yr)
   if (!dir.exists(year_dir) && !dir.create(year_dir, recursive = TRUE)) {
     stop("Could not create the French mock output directory for ", yr, ".")
   }
   for (tb in names(rica_fict_years[[yr]])) {
-    openxlsx::write.xlsx(rica_fict_years[[yr]][[tb]],
-                         file.path(fr_dir, yr, paste0(tb, ".xlsx")))
+    openxlsx::write.xlsx(
+      rica_fict_years[[yr]][[tb]],
+      file.path(year_dir, paste0(tb, ".xlsx")),
+      overwrite = TRUE
+    )
+  }
+}
+}
+
+if (mock_format %in% c("eu", "both")) {
+  library(readxl)
+  file_path <- file.path("data", "EU_FADN_2016_2018_desc_stats.xlsx")
+  if (!file.exists(file_path)) stop("Missing EU descriptive statistics: ", file_path)
+
+  sheets <- excel_sheets(file_path)
+  data_list <- lapply(sheets, function(s) {
+    suppressMessages(read_excel(file_path, sheet = s))
+  })
+  names(data_list) <- sheets
+
+  # Variables required by .parse_input_data() but missing from the sheet (e.g.
+  # SE295) come from the aggregated marginals exported with the dependence
+  # statistics (scripts/mock_data_dependence_stats.R).
+  extra_marg <- mock_dependence$marginals
+  extra_marg <- extra_marg[!extra_marg$variable %in% data_list$continuous_vars$variable, , drop = FALSE]
+  extra_marg$TF8 <- methods::as(extra_marg$TF8, class(data_list$continuous_vars$TF8))
+  extra_marg <- dplyr::semi_join(extra_marg, data_list$continuous_vars, by = c("TF8", "COUNTRY"))
+  data_list$continuous_vars <- dplyr::bind_rows(data_list$continuous_vars, extra_marg)
+
+  nz <- mock_dependence$nonzero_share
+  nz$TF8 <- methods::as(nz$TF8, class(data_list$continuous_vars$TF8))
+  data_list$continuous_vars <- dplyr::left_join(
+    data_list$continuous_vars, nz, by = c("TF8", "COUNTRY", "variable")
+  )
+
+  n_per_year <- 1000L
+  group_cols <- c("TF8", "COUNTRY")
+  group_weights <- data_list$categorical_vars |>
+    dplyr::group_by(variable, TF8, COUNTRY) |>
+    dplyr::summarise(n = sum(count), .groups = "drop") |>
+    dplyr::group_by(TF8, COUNTRY) |>
+    dplyr::summarise(weight = max(n), .groups = "drop") |>
+    as.data.frame()
+
+  eu_countries <- unique(data_list$continuous_vars$COUNTRY)
+  eu_dependence <- stats::setNames(lapply(eu_countries, build_dependence), eu_countries)
+
+  fadn_fict <- h_generate_mock_panel(
+    n = n_per_year,
+    years = mock_years,
+    continuous_stats = data_list$continuous_vars,
+    categorical_stats = data_list$categorical_vars,
+    group_cols = group_cols,
+    group_weights = group_weights,
+    dependence = eu_dependence,
+    dependence_by = "COUNTRY",
+    cat_lookup = mock_dependence$cat_lookup,
+    seed = 42
+  )
+  attr(fadn_fict, "latent") <- NULL
+
+  practice_crop_codes <- c(
+    "CWHTC", "CWHTD", "CBRL", "COAT", "CMZ", "CRYE", "CRICE",
+    "CGRSXRG", "CRG"
+  )
+  crop_cols <- grep(
+    "^C.+_(TA|A|PRQ|SQ|SV|TO|FUV)$", names(fadn_fict), value = TRUE
+  )
+  crop_codes <- unique(sub("_.*$", "", crop_cols))
+
+  for (code in crop_codes) {
+    crop_cols <- grep(paste0("^", code, "_"), names(fadn_fict), value = TRUE)
+    if (length(crop_cols) == 0) next
+    if (!code %in% practice_crop_codes) {
+      for (col in crop_cols) {
+        if (is.numeric(fadn_fict[[col]])) fadn_fict[[col]][] <- 0
+      }
+      next
+    }
+
+    area_cols <- intersect(paste0(code, c("_TA", "_A")), names(fadn_fict))
+    if (length(area_cols) == 0) {
+      for (col in crop_cols) {
+        if (is.numeric(fadn_fict[[col]])) fadn_fict[[col]][] <- 0
+      }
+      next
+    }
+
+    area_ha <- Reduce(pmax, c(fadn_fict[area_cols], list(na.rm = TRUE)))
+    no_area <- is.na(area_ha) | area_ha <= 0
+    for (col in crop_cols) {
+      if (is.numeric(fadn_fict[[col]])) fadn_fict[[col]][no_area] <- 0
+    }
+  }
+
+  organic_farms <- as.character(fadn_fict$ORGANIC) %in% c("2", "4")
+  fadn_fict$INUSE_Q[organic_farms] <- 0
+
+  candidate_n <- nrow(fadn_fict)
+  practice_ready <- FADN2Footprint::data_4FADN2Footprint(fadn_fict) |>
+    FADN2Footprint::infer_practices(overwrite = TRUE)
+  keep_eu <- select_panel_farms(
+    fadn_fict[c("ID", "YEAR")],
+    practice_ready@farm[c("ID", "YEAR")],
+    target_pass_rate, seed = 42
+  )
+  valid_rows <- paste(practice_ready@farm$ID, practice_ready@farm$YEAR)
+  fadn_fict <- fadn_fict[fadn_fict$ID %in% keep_eu, , drop = FALSE]
+  rownames(fadn_fict) <- NULL
+  if (nrow(fadn_fict) == 0) {
+    stop("No EU mock farms were retained; refusing to save empty mock data.")
+  }
+
+  pass_rate <- mean(paste(fadn_fict$ID, fadn_fict$YEAR) %in% valid_rows)
+  message(
+    nrow(fadn_fict), " of ", candidate_n, " generated EU mock farm-years retained (",
+    length(keep_eu), " farms); ", round(pass_rate * 100, 1),
+    "% pass infer_practices()."
+  )
+  retention_check <- do.call(rbind, lapply(split(fadn_fict, fadn_fict$COUNTRY), function(d) {
+    cty <- d$COUNTRY[1]
+    data.frame(COUNTRY = cty, mock = panel_retention(d$ID, d$YEAR),
+               target = eu_dependence[[cty]]$retention)
+  }))
+  print(retention_check)
+
+  eu_dir <- file.path("data", "mock_FADN_EU")
+  if (!dir.exists(eu_dir) && !dir.create(eu_dir, recursive = TRUE)) {
+    stop("Could not create the EU mock output directory.")
+  }
+  for (cty in unique(fadn_fict$COUNTRY)) {
+    for (yr in unique(fadn_fict$YEAR[fadn_fict$COUNTRY == cty])) {
+      openxlsx::write.xlsx(
+        fadn_fict[fadn_fict$COUNTRY == cty & fadn_fict$YEAR == yr, , drop = FALSE],
+        file.path(eu_dir, paste0("FADN_", cty, "_", yr, ".xlsx")),
+        overwrite = TRUE
+      )
+    }
   }
 }

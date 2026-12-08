@@ -13,9 +13,84 @@ library(mockFADN)
 The GitHub installation requires these package files to be committed and
 pushed to the repository.
 
-The package contains the summary and generation functions. The existing Excel
-mock datasets and legacy generation scripts remain in the repository but are
-not included in the installed package.
+The installed package contains the summary and generation functions. The
+repository also contains scripts for rebuilding the archived EU-FADN and
+French-RICA mock workbooks; those scripts and workbooks are not included in the
+installed package.
+
+## Rebuild the archived EU and French mocks
+
+Run the scripts from the repository root. By default, `mock_data.R` rebuilds
+both formats and writes the workbooks to `data/mock_FADN_EU/` (one workbook
+per country and year) and `data/mock_FADN_FRA/` (one folder per year and one
+workbook per RICA table: `rica`, `veg`, `ani` and `pan`). To run only one
+format, set `MOCK_FORMAT` to `EU` or `FRA` before sourcing the script:
+
+```r
+Sys.setenv(MOCK_FORMAT = "FRA")
+source("scripts/mock_data.R")
+```
+
+The reusable package functions stay in `R/helpers.R` so that `mockFADN` can
+still be built and installed. `scripts/helpers.R` is the script entry-point
+and sources the package helper implementation.
+
+The script uses the descriptive-statistics workbooks in `data/` as inputs:
+`EU_FADN_2016_2018_desc_stats.xlsx` and `French_FADN_desc_stats.xlsx`. It
+preserves the original EU flat format and the French multi-table format; it
+does not convert French variable names or tables into the EU schema. The
+generation seed is fixed at 42.
+
+These descriptive-statistics workbooks are used as supplied; this repository
+does not contain the source microdata or the extraction workflow needed to
+recalculate them. Keep these input files alongside the scripts when cloning or
+distributing the repository if you need to rebuild the mock workbooks.
+
+The RICA conversion and aggregation uses
+[`FADN2Footprint`](https://github.com/sarah-huet/FADN2Footprint): its
+`h_stack_yearly_tables()` stacks the four annual RICA tables,
+`h_read_dictionary()` reads the French-to-EU conversion dictionary, and
+`h_pivot_national_fadn()` applies that dictionary to aggregate/pivot the
+tables into one farm-year EU-format table. This converted table is used to
+select farms that pass `infer_practices()`; the exported French mocks remain
+in the original `rica`, `veg`, `ani` and `pan` tables and are not converted
+to the EU layout.
+
+The generation script also needs
+`data/mock_dependence_stats_EU_17_21.RData` and `FADN2Footprint` with its
+`dict_FADN` dataset. The dependence file is expected to be present in `data/`;
+it can be regenerated only when the confidential source files are available
+at `data_raw/raw_FADN_EU_17_21.RData` and `data_raw/FADN_EU_16_18.RData`, by
+running `Rscript scripts/mock_data_dependence_stats.R`. Those raw files are
+not distributed.
+
+The French conversion workbook is currently kept in the
+`FADN2Footprint` source repository's `vignettes/` directory, not in the
+installed package. Install the package and clone its repository if needed:
+
+```r
+pak::pak("sarah-huet/FADN2Footprint")
+Sys.setenv(
+  FADN_CONVERSION_DICTIONARY =
+    "../FADN2Footprint/vignettes/dictionary_conversion_filled_FRA.xlsx"
+)
+```
+
+By default, the script looks for a sibling clone at
+`../FADN2Footprint/vignettes/dictionary_conversion_filled_FRA.xlsx`, then
+for the same file under this repository's `vignettes/`. Otherwise set
+`FADN_CONVERSION_DICTIONARY` to its full path before sourcing
+`scripts/mock_data.R`.
+
+The two descriptive-statistics workbooks are aggregate inputs, not enough to
+reconstruct the confidential microdata or the dependence parameters. Thus,
+the scripts reproduce the archived mock workbooks only when the same
+statistics, dependence file, conversion dictionary, package versions and
+inference workflow are available. With different or missing inputs, the seed
+still makes a run deterministic, but it does not make the resulting rows
+identical to the archived workbooks. The scripts overwrite workbooks at their
+expected output paths but no longer delete other `.xlsx` files from those
+folders.
 
 ## Summarise and generate a custom mock
 

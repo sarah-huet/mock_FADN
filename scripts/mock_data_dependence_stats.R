@@ -7,8 +7,8 @@
 # shares, typology/NUTS lookups); no farm-level record leaves `data_raw/`.
 # Every statistic is computed on at least `min_n` farms (or farm pairs).
 #
-# Output: inst/ext_data/mock_dependence_stats_EU_17_21.RData, containing the
-# list `mock_dependence`, consumed by inst/scripts/mock_data.R through
+# Output: data/mock_dependence_stats_EU_17_21.RData, containing the
+# list `mock_dependence`, consumed by scripts/mock_data.R through
 # h_generate_mock_panel(). Elements:
 #   core_vars       continuous variables modelled with a Gaussian copula
 #   cor_core        per country, normal-score (van der Waerden) correlation
@@ -43,14 +43,24 @@
 library(dplyr)
 library(readxl)
 
+if (!file.exists("DESCRIPTION") || !dir.exists("data")) {
+  stop("Run this script from the mock_FADN repository root.")
+}
+
 raw_path   <- "data_raw/raw_FADN_EU_17_21.RData"
 marg_path  <- "data_raw/FADN_EU_16_18.RData"
-stats_path <- "inst/ext_data/EU_FADN_2016_2018_desc_stats.xlsx"
-out_path   <- "inst/ext_data/mock_dependence_stats_EU_17_21.RData"
+stats_path <- "data/EU_FADN_2016_2018_desc_stats.xlsx"
+out_path   <- "data/mock_dependence_stats_EU_17_21.RData"
 min_n      <- 50L
 max_core   <- 200L
 practice_crop_codes <- c("CWHTC", "CWHTD", "CBRL", "COAT", "CMZ", "CRYE",
                          "CRICE", "CGRSXRG", "CRG")
+
+required_inputs <- c(raw_path, marg_path, stats_path)
+missing_inputs <- required_inputs[!file.exists(required_inputs)]
+if (length(missing_inputs)) {
+  stop("Missing required local inputs: ", paste(missing_inputs, collapse = ", "))
+}
 
 ## Variables (aligned with the descriptive statistics used for the mock) ----
 # Variables required by .parse_input_data() but absent from the descriptive
