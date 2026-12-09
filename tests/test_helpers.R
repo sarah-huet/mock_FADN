@@ -43,13 +43,85 @@ stopifnot(
     cor(m$SIZE, m$SIZE_COPY, method = "spearman") > .98,
     identical(m, h_generate_mock_fadn(s, n = 1000, seed = 12))
 )
+simple <- h_summarise_fadn(d, group_cols = "COUNTRY", compute_correlations = FALSE)
+simple_mock <- h_generate_mock_fadn(simple, n = 1000, seed = 12)
+stopifnot(
+    identical(simple$continuous_stats, s$continuous_stats),
+    identical(simple$categorical_stats, s$categorical_stats),
+    identical(simple$group_weights, s$group_weights),
+    is.null(simple$dependence$cor_core),
+    nrow(simple_mock) == 1000,
+    all(vapply(split(simple_mock, simple_mock$COUNTRY), function(x) {
+        abs(cor(x$SIZE, x$SIZE_COPY)) < .1
+    }, logical(1))),
+    all(simple_mock$CWHTC_PRQ[simple_mock$CWHTC_A == 0] == 0),
+    identical(s, h_summarise_fadn(d, group_cols = "COUNTRY",
+                                   compute_correlations = TRUE))
+)
+expect_error(h_summarise_fadn(d, compute_correlations = NA), "compute_correlations")
+expect_error(h_summarise_fadn(d, compute_correlations = 1), "compute_correlations")
+expect_error(h_summarise_fadn(d, compute_correlations = c(TRUE, FALSE)), "compute_correlations")
+expect_error(h_summarise_fadn(d, descriptive_only = NA), "descriptive_only")
 expect_error(h_generate_mock_fadn(s, variables = "CWHTC_PRQ"), "linked area")
-expect_error(h_summarise_fadn(d, variables = "CWHTC_PRQ"), "linked area")
+quantity_only <- h_summarise_fadn(d, variables = "CWHTC_PRQ")
+stopifnot(length(quantity_only$area_links) == 0,
+          nrow(h_generate_mock_fadn(quantity_only, n = 20)) == 20)
+expect_error(h_summarise_fadn(d, variables = "CWHTC_PRQ",
+                              area_links = c(CWHTC_PRQ = "CWHTC_A")), "linked area")
 expect_error(h_summarise_fadn(d, variables = "ID"), "Identifier")
 expect_error(h_summarise_fadn(d, group_cols = "ID"), "Identifier")
 expect_error(h_summarise_fadn(d, min_farms = 2), "at least 3")
 expect_error(h_summarise_fadn(d[names(d) != "ID"]), "id_col")
 expect_error(h_generate_mock_fadn(s, panel = TRUE, years = 2020:2021), "year_col")
+
+observations <- data.frame(
+    COUNTRY = c("A", "A", "A", "B"),
+    YEAR = c(2020, 2020, 2020, 2021),
+    value = c(1, 2, NA, 10),
+    other = c(NA_real_, NA_real_, Inf, 10),
+    category = c("a", NA, "b", NA)
+)
+observed <- expect_warning(
+    h_summarise_fadn(observations, group_cols = c("COUNTRY", "YEAR"),
+                     descriptive_only = TRUE),
+    "no disclosure controls"
+)
+a <- observed$continuous_stats[
+    observed$continuous_stats$COUNTRY == "A" & observed$continuous_stats$variable == "value", ]
+b <- observed$continuous_stats[
+    observed$continuous_stats$COUNTRY == "B" & observed$continuous_stats$variable == "value", ]
+missing_numeric <- observed$continuous_stats[
+    observed$continuous_stats$COUNTRY == "A" & observed$continuous_stats$variable == "other", ]
+a_categories <- observed$categorical_stats[observed$categorical_stats$COUNTRY == "A", ]
+b_categories <- observed$categorical_stats[observed$categorical_stats$COUNTRY == "B", ]
+stopifnot(
+    a$mean == 1.5, abs(a$sd - sd(c(1, 2))) < 1e-12,
+    a$min == 1, a$p25 == 1.25, a$p50 == 1.5, a$p75 == 1.75, a$max == 2,
+    a$n == 2, abs(a$missing_rate - 1 / 3) < 1e-12,
+    b$min == 10, b$p50 == 10, b$max == 10, is.na(b$sd),
+    missing_numeric$n == 0, is.na(missing_numeric$mean),
+    is.na(missing_numeric$min), missing_numeric$missing_rate == 1,
+    identical(a_categories$level, c("a", "b", NA_character_)),
+    all(a_categories$count == 1), all(a_categories$n == 2),
+    is.na(b_categories$level), b_categories$count == 1, b_categories$n == 0
+)
+expect_error(h_generate_mock_fadn(observed), "summary must be returned")
+ungrouped <- expect_warning(
+    h_summarise_fadn(observations, variables = "value", year_col = "YEAR",
+                     min_farms = 1, descriptive_only = TRUE),
+    "no disclosure controls"
+)
+stopifnot(ungrouped$continuous_stats$n == 3,
+          ungrouped$continuous_stats$max == 10)
+observations$COUNTRY[4] <- NA
+missing_group <- expect_warning(
+    h_summarise_fadn(observations, variables = "value", group_cols = "COUNTRY",
+                     descriptive_only = TRUE),
+    "no disclosure controls"
+)
+stopifnot(missing_group$continuous_stats$mean[
+    is.na(missing_group$continuous_stats$COUNTRY)
+] == 10)
 
 small <- d
 small$COUNTRY <- factor(c(rep("SECRET_SMALL_GROUP", 2), rep("A", 10), rep("B", 12)))
@@ -67,7 +139,13 @@ rare$SIZE[] <- 0
 rare$SIZE[1] <- 999999
 rare$SIZE_COPY[1] <- NA
 rare_s <- expect_warning(h_summarise_fadn(rare, group_cols = "COUNTRY"), "Sparse variable")
+rare_simple <- expect_warning(
+    h_summarise_fadn(rare, group_cols = "COUNTRY", compute_correlations = FALSE),
+    "Sparse variable"
+)
 stopifnot(
+    identical(rare_simple$continuous_stats, rare_s$continuous_stats),
+    identical(rare_simple$categorical_stats, rare_s$categorical_stats),
     !any(grepl("SECRET_RARE_LEVEL", capture.output(dput(rare_s)), fixed = TRUE)),
     all(is.na(rare_s$continuous_stats$mean[
         rare_s$continuous_stats$COUNTRY == "A" &
@@ -79,7 +157,36 @@ stopifnot(all(is.na(rare_m$SIZE[rare_m$COUNTRY == "A"])),
           all(is.na(rare_m$ORGANIC[rare_m$COUNTRY == "A"])))
 
 panel <- rbind(transform(d, YEAR = 2020), transform(d, YEAR = 2021))
+quantity_cross <- h_summarise_fadn(panel, variables = c("CWHTC_PRQ", "ORGANIC"),
+                                   categorical = "ORGANIC", group_cols = c("YEAR", "COUNTRY"),
+                                   id_col = "ID", year_col = "YEAR")
+stopifnot(length(quantity_cross$area_links) == 0,
+          nrow(h_generate_mock_fadn(quantity_cross, n = 100)) == 100)
+area_alternatives <- transform(d, CWHTC_TA = CWHTC_A)
+alternate_link <- h_summarise_fadn(area_alternatives, variables = c("CWHTC_TA", "CWHTC_PRQ"))
+stopifnot(identical(unname(alternate_link$area_links["CWHTC_PRQ"]), "CWHTC_TA"))
+categorical_area <- h_summarise_fadn(d, variables = c("CWHTC_A", "CWHTC_PRQ"),
+                                    categorical = "CWHTC_A")
+stopifnot(length(categorical_area$area_links) == 0)
 ps <- h_summarise_fadn(panel, group_cols = "COUNTRY", id_col = "ID", year_col = "YEAR")
+simple_ps <- h_summarise_fadn(panel, group_cols = "COUNTRY", id_col = "ID",
+                              year_col = "YEAR", compute_correlations = FALSE)
+simple_pm <- h_generate_mock_fadn(simple_ps, n = 100, panel = TRUE)
+stopifnot(
+    identical(simple_ps$continuous_stats, ps$continuous_stats),
+    identical(simple_ps$panel_dependence$autocorr, ps$panel_dependence$autocorr),
+    identical(simple_ps$panel_dependence$retention, ps$panel_dependence$retention),
+    identical(simple_ps$panel_dependence$cat_persistence, ps$panel_dependence$cat_persistence),
+    is.null(simple_ps$panel_dependence$cor_core),
+    nrow(simple_pm) == 200
+)
+one_year <- h_summarise_fadn(panel[panel$YEAR == 2020, ], id_col = "ID",
+                             year_col = "YEAR", compute_correlations = FALSE)
+stopifnot(is.null(one_year$dependence$cor_core),
+          is.na(one_year$panel_dependence$retention),
+          all(is.na(one_year$panel_dependence$autocorr)),
+          all(is.na(one_year$panel_dependence$cat_persistence)),
+          nrow(h_generate_mock_fadn(one_year, n = 20, panel = TRUE)) == 20)
 pm <- h_generate_mock_fadn(ps, n = 100, panel = TRUE)
 stopifnot(
     nrow(pm) == 200,
@@ -104,6 +211,10 @@ custom <- data.frame(farm = paste0("private_", 1:12),
 cs <- h_summarise_fadn(custom, id_col = "farm", area_links = c(output = "area"))
 custom_mock <- h_generate_mock_fadn(cs, n = 100)
 stopifnot(all(custom_mock$output[custom_mock$area == 0] == 0))
+
+empty_links <- h_summarise_fadn(custom, id_col = "farm", area_links = character())
+stopifnot(length(empty_links$area_links) == 0,
+          nrow(h_generate_mock_fadn(empty_links, n = 20)) == 20)
 
 threshold <- data.frame(ID = 1:6, value = c(0, 0, 0, 1, 2, 3))
 ts <- h_summarise_fadn(threshold)
@@ -139,7 +250,42 @@ panel_sparse$SIZE[] <- NA
 panel_sparse$SIZE[panel_sparse$ID %in% d$ID[1:2]] <- 1:4
 ss <- expect_warning(h_summarise_fadn(panel_sparse, variables = "SIZE",
                                      id_col = "ID", year_col = "YEAR"), "Sparse variable")
-stopifnot(is.na(ss$panel_dependence$autocorr[["SIZE"]]))
+ss_simple <- expect_warning(
+    h_summarise_fadn(panel_sparse, variables = "SIZE", id_col = "ID",
+                     year_col = "YEAR", compute_correlations = FALSE),
+    "Sparse variable"
+)
+stopifnot(is.na(ss$panel_dependence$autocorr[["SIZE"]]),
+          identical(ss_simple$panel_dependence$autocorr, ss$panel_dependence$autocorr))
+
+repeated <- data.frame(
+    ID = rep(1:12, each = 2),
+    YEAR = rep(2020:2021, 12),
+    first = rep(ifelse(1:12 <= 6, 1:12, NA), each = 2),
+    overlap = rep(ifelse(1:12 >= 5 & 1:12 <= 10, 1:12, NA), each = 2),
+    same = rep(ifelse(1:12 <= 6, (1:12) * 2, NA), each = 2),
+    constant = 1,
+    category = rep(c(rep(c("a", "a"), 6), rep(c("a", "b"), 6)))
+)
+repeated_summary <- h_summarise_fadn(repeated, id_col = "ID", year_col = "YEAR")
+correlations <- repeated_summary$dependence$cor_core
+stopifnot(
+    correlations["first", "overlap"] == 0,
+    correlations["overlap", "first"] == 0,
+    abs(correlations["first", "same"] - 1) < 1e-12,
+    correlations["first", "constant"] == 0,
+    all(repeated_summary$categorical_stats$count == c(18, 6))
+)
+repeated$category <- rep(c(rep(c("rare", "rare"), 2),
+                           rep(c("common", "common"), 10)))
+repeated_cat <- expect_warning(
+    h_summarise_fadn(repeated, variables = "category", id_col = "ID"),
+    "Sparse variable"
+)
+stopifnot(all(is.na(repeated_cat$categorical_stats$level)))
+repeated$category <- "only"
+single_cat <- h_summarise_fadn(repeated, variables = "category", id_col = "ID")
+stopifnot(identical(single_cat$categorical_stats$level, "only"))
 
 uneven <- panel[-which(panel$YEAR == 2021 & panel$ID %in% d$ID[1:3]), ]
 us <- h_summarise_fadn(uneven, variables = "SIZE", id_col = "ID", year_col = "YEAR")

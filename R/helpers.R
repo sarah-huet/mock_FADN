@@ -809,10 +809,10 @@ h_generate_mock_child_panel <- function(parent_latent,
 #' \code{h_generate_mock_fadn()}.
 #'
 #' @details
-#' Sparse groups and distributions are removed or suppressed based on distinct
-#' farm counts. These statistical disclosure controls do not guarantee
-#' anonymity or differential privacy. Follow the data provider's rules and
-#' obtain approval before publishing summaries or generated data.
+#' By default, sparse groups and distributions are removed or suppressed based
+#' on distinct farm counts. These controls do not guarantee anonymity or
+#' differential privacy. The descriptive-only mode has no disclosure controls:
+#' use it locally and obtain approval before sharing its results.
 #'
 #' @param data FADN data.frame with one row per observational unit.
 #' @param variables Variables to retain and summarise. Defaults to all columns
@@ -820,19 +820,33 @@ h_generate_mock_child_panel <- function(parent_latent,
 #' @param categorical Numeric variables that should be treated as categorical.
 #'   Character, factor and logical variables are always categorical.
 #' @param group_cols Optional columns defining representative groups, such as
-#'   \code{c("COUNTRY", "YEAR")}.
+#'   \code{c("COUNTRY", "YEAR")}. Missing group values are allowed only in
+#'   descriptive-only mode.
 #' @param id_col,year_col Farm identifier and optional year columns. Supply
-#'   id_col to count distinct farms (defaults to ID when present); supply
+#'   id_col to count distinct farms (defaults to ID when present), except in
+#'   descriptive-only mode; supply
 #'   year_col as well to estimate panel dependence. Identifiers cannot be
 #'   summarised or used as groups.
 #' @param min_farms Minimum distinct farms per released group or statistic,
-#'   at least 3. Sparse distributions are suppressed in full. Observed
-#'   extremes and quartiles are not released; bounds are model-based.
+#'   at least 3. In the default mode, sparse distributions are suppressed;
+#'   observed extremes and quartiles are not released. Ignored in
+#'   descriptive-only mode.
 #' @param area_links Optional named character vector mapping dependent
-#'   variables to area variables. Crop-family links to _A or _TA columns
-#'   are inferred automatically; explicit links override them.
+#'   variables to area variables. Crop-family links to selected continuous
+#'   _A or _TA columns are inferred automatically; explicit links override them.
+#'   Must be NULL in descriptive-only mode.
+#' @param compute_correlations If TRUE (default), estimate correlations
+#'   between continuous variables. If FALSE, skip these calculations;
+#'   panel retention and temporal dependence are still estimated when
+#'   \code{year_col} is supplied. Ignored in descriptive-only mode.
+#' @param descriptive_only If TRUE, return observed descriptive statistics
+#'   without disclosure controls, correlations or panel calculations. No farm
+#'   identifier is required. Numeric statistics exclude non-finite values;
+#'   categorical counts include a missing-value level when present. The result
+#'   cannot be used with \code{h_generate_mock_fadn()}. Defaults to FALSE.
 #' @return An object containing continuous and categorical statistics, group
 #'   weights, variable types and (when available) estimated panel dependence.
+#'   In descriptive-only mode, a list of continuous and categorical statistics.
 #' @import stats
 #' @export
 h_summarise_fadn <- function(data,
@@ -842,35 +856,48 @@ h_summarise_fadn <- function(data,
                              id_col = NULL,
                              year_col = NULL,
                              min_farms = 3L,
-                             area_links = NULL) {
+                             area_links = NULL,
+                             compute_correlations = TRUE,
+                             descriptive_only = FALSE) {
     data <- as.data.frame(data)
     if (nrow(data) == 0) stop("data must contain at least one row.")
     if (anyDuplicated(names(data))) stop("data must have unique column names.")
+    if (!is.logical(compute_correlations) || length(compute_correlations) != 1L ||
+        is.na(compute_correlations)) {
+        stop("compute_correlations must be TRUE or FALSE.")
+    }
+    if (!is.logical(descriptive_only) || length(descriptive_only) != 1L ||
+        is.na(descriptive_only)) {
+        stop("descriptive_only must be TRUE or FALSE.")
+    }
 
-    if (length(min_farms) != 1L || !is.finite(min_farms) ||
-        min_farms < 3 || min_farms != as.integer(min_farms)) {
+    if (!descriptive_only &&
+        (length(min_farms) != 1L || !is.finite(min_farms) ||
+         min_farms < 3 || min_farms != as.integer(min_farms))) {
         stop("min_farms must be an integer of at least 3.")
     }
     if (is.null(id_col) && "ID" %in% names(data)) id_col <- "ID"
-    if (is.null(id_col) || length(id_col) != 1L || !id_col %in% names(data)) {
+    if ((!descriptive_only && is.null(id_col)) ||
+        (!is.null(id_col) && (length(id_col) != 1L || !id_col %in% names(data)))) {
         stop("Supply id_col to count distinct farms, even for cross-sections.")
     }
     if (!is.null(year_col) &&
-        (length(year_col) != 1L || !year_col %in% names(data) || year_col == id_col)) {
+        (length(year_col) != 1L || !year_col %in% names(data) ||
+         (!is.null(id_col) && year_col == id_col))) {
         stop("year_col must name a column different from id_col.")
     }
-    if (anyNA(data[[id_col]])) stop("id_col cannot contain missing values.")
+    if (!descriptive_only && anyNA(data[[id_col]])) stop("id_col cannot contain missing values.")
     farm_count <- function(idx) length(unique(data[[id_col]][idx]))
     safe_cell <- function(idx, universe) {
-        farm_count(idx) >= min_farms &&
-            (length(setdiff(universe, idx)) == 0L ||
-             farm_count(setdiff(universe, idx)) >= min_farms)
+        if (farm_count(idx) < min_farms) return(FALSE)
+        if (length(idx) == length(universe)) return(TRUE)
+        farm_count(setdiff(universe, idx)) >= min_farms
     }
     if (is.null(group_cols)) group_cols <- character(0)
     if (!is.character(group_cols) || any(!group_cols %in% names(data))) {
         stop("Every group_cols entry must name a column in data.")
     }
-    if (anyNA(data[group_cols])) {
+    if (!descriptive_only && anyNA(data[group_cols])) {
         stop("Grouping columns cannot contain missing values.")
     }
     for (gc in group_cols) {
@@ -919,25 +946,34 @@ h_summarise_fadn <- function(data,
     if (any(!vapply(data[continuous_vars], is.numeric, logical(1)))) {
         stop("Continuous variables must be numeric.")
     }
-    inferred_links <- character(0)
-    for (v in grep("^C.+_(PRQ|SQ|SV|TO|FUV)$", continuous_vars, value = TRUE)) {
-        areas <- intersect(paste0(.h_var_family(v), c("_A", "_TA")), names(data))
-        if (length(areas)) inferred_links[v] <- areas[1]
+    if (descriptive_only && !is.null(area_links)) {
+        stop("area_links is only used for mock-data generation.")
     }
-    if (!is.null(area_links) &&
-        (!is.character(area_links) || is.null(names(area_links)) ||
-         anyNA(area_links) || anyNA(names(area_links)) ||
-         any(!nzchar(names(area_links))) || anyDuplicated(names(area_links)))) {
-        stop("area_links must be a named character vector: dependent = area.")
-    }
-    inferred_links[names(area_links)] <- area_links
-    area_links <- inferred_links
-    if (length(area_links) &&
-        any(!c(names(area_links), unname(area_links)) %in% continuous_vars)) {
-        stop("Include every dependent variable and its linked area in continuous variables.")
-    }
-    if (any(names(area_links) %in% unname(area_links))) {
-        stop("area_links cannot contain chains or cycles.")
+    if (!descriptive_only) {
+        inferred_links <- character(0)
+        for (v in grep("^C.+_(PRQ|SQ|SV|TO|FUV)$", continuous_vars, value = TRUE)) {
+            areas <- intersect(paste0(.h_var_family(v), c("_A", "_TA")), continuous_vars)
+            if (length(areas)) inferred_links[v] <- areas[1]
+        }
+        if (is.null(area_links) || length(area_links) == 0L) {
+            area_links <- character(0)
+        } else if (!is.character(area_links) ||
+                   is.null(names(area_links)) ||
+                   anyNA(area_links) || anyNA(names(area_links)) ||
+                   any(!nzchar(names(area_links))) ||
+                   anyDuplicated(names(area_links))) {
+            stop("area_links must be a named character vector: dependent = area.")
+        } else {
+            inferred_links[names(area_links)] <- area_links
+        }
+        area_links <- inferred_links
+        if (length(area_links) > 0 &&
+            any(!c(names(area_links), unname(area_links)) %in% continuous_vars)) {
+            stop("Include every dependent variable and its linked area in continuous variables.")
+        }
+        if (any(names(area_links) %in% unname(area_links))) {
+            stop("area_links cannot contain chains or cycles.")
+        }
     }
 
     group_key <- function(x, cols) {
@@ -956,9 +992,11 @@ h_summarise_fadn <- function(data,
     }
     row_keys <- if (length(group_cols) == 0) ".all" else group_key(groups, group_cols)
     group_index <- match(group_keys, row_keys)
-    keep_group <- vapply(seq_len(nrow(groups)), function(g) {
-        farm_count(which(group_index == g)) >= min_farms
-    }, logical(1))
+    keep_group <- if (descriptive_only) rep(TRUE, nrow(groups)) else {
+        vapply(seq_len(nrow(groups)), function(g) {
+            farm_count(which(group_index == g)) >= min_farms
+        }, logical(1))
+    }
     suppressed <- which(!keep_group[group_index])
     if (length(suppressed) && farm_count(suppressed) < min_farms && any(keep_group)) {
         candidates <- which(keep_group)
@@ -968,12 +1006,13 @@ h_summarise_fadn <- function(data,
     if (!any(keep_group)) stop("No groups meet the distinct-farm disclosure threshold.")
     if (any(!keep_group)) warning("Small groups and any required complementary group were suppressed.", call. = FALSE)
     retained <- keep_group[group_index]
-    data <- data[retained, , drop = FALSE]
+    data <- data[retained, unique(c(group_cols, id_col, year_col, variables)), drop = FALSE]
     data[] <- lapply(data, function(x) if (is.factor(x)) as.character(x) else x)
     groups <- groups[keep_group, , drop = FALSE]
     groups[] <- lapply(groups, function(x) if (is.factor(x)) as.character(x) else x)
     rownames(groups) <- NULL
     group_index <- match(group_index[retained], which(keep_group))
+    group_rows <- split(seq_len(nrow(data)), group_index)
     suppressed_stats <- FALSE
 
     empty_stats <- function(extra) {
@@ -984,7 +1023,7 @@ h_summarise_fadn <- function(data,
     cont_rows <- list()
     cat_rows <- list()
     for (g in seq_len(nrow(groups))) {
-        idx <- which(group_index == g)
+        idx <- group_rows[[g]]
         d <- data[idx, , drop = FALSE]
         group_values <- if (length(group_cols)) groups[g, , drop = FALSE] else data.frame()
         rownames(group_values) <- NULL
@@ -992,8 +1031,8 @@ h_summarise_fadn <- function(data,
         for (v in continuous_vars) {
             x <- d[[v]]
             ok <- !is.na(x) & is.finite(x)
-            safe <- safe_cell(idx[ok], idx)
-            if (safe && any(x[ok] != 0)) {
+            safe <- descriptive_only || safe_cell(idx[ok], idx)
+            if (!descriptive_only && safe && any(x[ok] != 0)) {
                 safe <- safe_cell(idx[ok & x != 0], idx[ok])
             }
             if (!safe) suppressed_stats <- TRUE
@@ -1001,13 +1040,17 @@ h_summarise_fadn <- function(data,
             if (!safe) values <- numeric(0)
             m <- if (length(values)) mean(values) else NA_real_
             s <- if (length(values) > 1) stats::sd(values) else NA_real_
+            q <- if (descriptive_only && length(values)) {
+                stats::quantile(values, c(0, .25, .5, .75, 1), names = FALSE)
+            } else rep(NA_real_, 5)
             row <- data.frame(
                 variable = v,
                 mean = m,
                 sd = s,
-                min = if (length(values) && all(values >= 0)) 0 else m - 3 * s,
-                p25 = NA_real_, p50 = NA_real_, p75 = NA_real_,
-                max = m + 3 * s,
+                min = if (descriptive_only) q[1] else if (length(values) &&
+                    all(values >= 0)) 0 else m - 3 * s,
+                p25 = q[2], p50 = q[3], p75 = q[4],
+                max = if (descriptive_only) q[5] else m + 3 * s,
                 p_nonzero = if (length(values)) mean(values != 0) else NA_real_,
                 n = if (safe) length(values) else NA_integer_,
                 missing_rate = if (safe) mean(!is.finite(x)) else 1,
@@ -1020,12 +1063,22 @@ h_summarise_fadn <- function(data,
         for (v in categorical_vars) {
             x <- as.character(d[[v]])
             levels <- unique(x[!is.na(x)])
-            safe <- if (length(levels)) {
+            safe <- if (descriptive_only || length(levels) == 0) TRUE else {
+                # Count distinct farms per level and in its complement, even
+                # when the same farm appears in several levels or is missing.
+                farm <- match(d[[id_col]], d[[id_col]])
+                farm_levels <- unique(data.frame(farm = farm, level = match(x, levels)))
+                levels_per_farm <- tabulate(farm_levels$farm, nbins = nrow(d))
+                level_farms <- tabulate(farm_levels$level, nbins = length(levels))
+                exclusive_farms <- tabulate(
+                    farm_levels$level[levels_per_farm[farm_levels$farm] == 1L],
+                    nbins = length(levels)
+                )
+                complement_farms <- length(unique(farm)) - exclusive_farms
                 safe_cell(idx[!is.na(x)], idx) &&
-                    all(vapply(levels, function(lev) {
-                        safe_cell(idx[!is.na(x) & x == lev], idx)
-                    }, logical(1)))
-            } else TRUE
+                    all(level_farms >= min_farms) &&
+                    all(complement_farms == 0L | complement_farms >= min_farms)
+            }
             if (!safe) suppressed_stats <- TRUE
             if (length(levels) == 0 || !safe) {
                 levels <- NA_character_
@@ -1034,6 +1087,10 @@ h_summarise_fadn <- function(data,
             } else {
                 counts <- tabulate(match(x[!is.na(x)], levels), nbins = length(levels))
                 missing_rate <- mean(is.na(x))
+                if (descriptive_only && anyNA(x)) {
+                    levels <- c(levels, NA_character_)
+                    counts <- c(counts, sum(is.na(x)))
+                }
             }
             row <- data.frame(
                 variable = v, level = levels, count = counts,
@@ -1055,6 +1112,12 @@ h_summarise_fadn <- function(data,
         do.call(rbind, cat_rows)
     } else {
         empty_stats(c("variable", "level", "count", "n", "missing_rate"))
+    }
+    if (descriptive_only) {
+        warning("Descriptive statistics have no disclosure controls; do not share without approval.",
+                call. = FALSE)
+        return(list(continuous_stats = continuous_stats,
+                    categorical_stats = categorical_stats))
     }
     if (suppressed_stats) {
         warning("Sparse variable distributions were suppressed; generated values will be NA.", call. = FALSE)
@@ -1078,29 +1141,54 @@ h_summarise_fadn <- function(data,
         out
     }
     cor_core <- NULL
-    if (length(continuous_vars)) {
+    if (length(continuous_vars) && (compute_correlations || !is.null(year_col))) {
+        released <- matrix(is.finite(continuous_stats$mean),
+                           nrow = length(continuous_vars), ncol = nrow(groups))
+    }
+    if (length(continuous_vars) && compute_correlations) {
         z <- matrix(NA_real_, nrow(data), length(continuous_vars),
                     dimnames = list(NULL, continuous_vars))
-        for (v in continuous_vars) {
+        for (i in seq_along(continuous_vars)) {
+            v <- continuous_vars[i]
             for (g in seq_len(nrow(groups))) {
-                idx <- which(group_index == g)
-                released <- continuous_stats$variable == v
-                if (length(group_cols)) {
-                    for (gc in group_cols) released <- released & continuous_stats[[gc]] == groups[[gc]][g]
-                }
-                if (any(is.finite(continuous_stats$mean[released]))) {
+                idx <- group_rows[[g]]
+                if (released[i, g]) {
                     z[idx, v] <- normal_scores(data[[v]][idx])
                 }
             }
         }
         cor_core <- diag(length(continuous_vars))
         dimnames(cor_core) <- list(continuous_vars, continuous_vars)
-        for (a in continuous_vars) for (b in continuous_vars) {
-            ok <- which(is.finite(z[, a]) & is.finite(z[, b]))
-            if (a != b && safe_cell(ok, seq_len(nrow(data))) &&
-                stats::sd(z[ok, a]) > 0 && stats::sd(z[ok, b]) > 0) {
-                cor_core[a, b] <- stats::cor(z[ok, a], z[ok, b])
+        varying <- which(vapply(seq_along(continuous_vars), function(i) {
+            s <- stats::sd(z[, i], na.rm = TRUE)
+            is.finite(s) && s > 0
+        }, logical(1)))
+        if (length(varying) > 1L) {
+            scores <- z[, varying, drop = FALSE]
+            # Pairwise correlations can have zero variance on their shared rows.
+            correlations <- suppressWarnings(stats::cor(scores, use = "pairwise.complete.obs"))
+            correlations[!is.finite(correlations)] <- 0
+
+            # Variables with the same missingness share every disclosure check.
+            patterns <- vapply(seq_along(varying), function(i) {
+                paste(which(!is.finite(scores[, i])), collapse = ",")
+            }, character(1))
+            pattern_groups <- split(seq_along(varying), match(patterns, unique(patterns)))
+            universe <- seq_len(nrow(data))
+            for (i in seq_along(pattern_groups)) {
+                a <- pattern_groups[[i]]
+                for (j in seq_len(i)) {
+                    b <- pattern_groups[[j]]
+                    if (i == j && length(a) == 1L) next
+                    ok <- which(is.finite(scores[, a[1]]) & is.finite(scores[, b[1]]))
+                    if (!safe_cell(ok, universe)) {
+                        correlations[a, b] <- 0
+                        correlations[b, a] <- 0
+                    }
+                }
             }
+            diag(correlations) <- 1
+            cor_core[varying, varying] <- correlations
         }
     }
     if (!is.null(year_col)) {
@@ -1135,31 +1223,35 @@ h_summarise_fadn <- function(data,
 
         autocorr <- stats::setNames(rep(NA_real_, length(continuous_vars)),
                                     continuous_vars)
-        for (v in continuous_vars) {
-            temporal_scores <- rep(NA_real_, nrow(data))
-            for (yr in panel_years) {
-                at <- which(data[[year_col]] == yr & is.finite(z[, v]))
-                temporal_scores[at] <- normal_scores(data[[v]][at])
-            }
-            a <- temporal_scores[transitions]
-            b <- temporal_scores[next_index[transitions]]
-            ok <- is.finite(a) & is.finite(b)
-            if (safe_cell(transitions[ok], eligible) &&
-                stats::sd(a[ok]) > 0 && stats::sd(b[ok]) > 0) {
-                autocorr[[v]] <- stats::cor(a[ok], b[ok])
-            }
-        }
         cat_persistence <- stats::setNames(rep(NA_real_, length(categorical_vars)),
                                            categorical_vars)
-        for (v in categorical_vars) {
-            a <- as.character(data[[v]][transitions])
-            b <- as.character(data[[v]][next_index[transitions]])
-            ok <- !is.na(a) & !is.na(b)
-            released <- categorical_stats$variable == v
-            if (all(categorical_stats$missing_rate[released] < 1) &&
-                safe_cell(transitions[ok], eligible) &&
-                safe_cell(transitions[ok & a == b], transitions[ok])) {
-                cat_persistence[[v]] <- mean(a[ok] == b[ok])
+        if (length(transitions)) {
+            for (i in seq_along(continuous_vars)) {
+                v <- continuous_vars[i]
+                temporal_scores <- rep(NA_real_, nrow(data))
+                available <- is.finite(data[[v]]) & released[i, group_index]
+                for (yr in panel_years) {
+                    at <- which(data[[year_col]] == yr & available)
+                    temporal_scores[at] <- normal_scores(data[[v]][at])
+                }
+                a <- temporal_scores[transitions]
+                b <- temporal_scores[next_index[transitions]]
+                ok <- is.finite(a) & is.finite(b)
+                if (safe_cell(transitions[ok], eligible) &&
+                    stats::sd(a[ok]) > 0 && stats::sd(b[ok]) > 0) {
+                    autocorr[[v]] <- stats::cor(a[ok], b[ok])
+                }
+            }
+            for (v in categorical_vars) {
+                a <- as.character(data[[v]][transitions])
+                b <- as.character(data[[v]][next_index[transitions]])
+                ok <- !is.na(a) & !is.na(b)
+                released <- categorical_stats$variable == v
+                if (all(categorical_stats$missing_rate[released] < 1) &&
+                    safe_cell(transitions[ok], eligible) &&
+                    safe_cell(transitions[ok & a == b], transitions[ok])) {
+                    cat_persistence[[v]] <- mean(a[ok] == b[ok])
+                }
             }
         }
         panel_dependence <- list(
@@ -1232,7 +1324,11 @@ h_generate_mock_fadn <- function(summary,
         stop("variables must be a non-empty subset of summary$variables.")
     }
     links <- summary$area_links
-    links <- links[names(links) %in% variables]
+    if (is.null(links) || length(links) == 0L) {
+        links <- character(0)
+    } else {
+        links <- links[names(links) %in% variables]
+    }
     if (any(!unname(links) %in% variables)) {
         stop("Selected dependent variables require their linked area variables.")
     }

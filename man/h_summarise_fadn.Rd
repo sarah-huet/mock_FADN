@@ -12,7 +12,9 @@ h_summarise_fadn(
   id_col = NULL,
   year_col = NULL,
   min_farms = 3L,
-  area_links = NULL
+  area_links = NULL,
+  compute_correlations = TRUE,
+  descriptive_only = FALSE
 )
 }
 \arguments{
@@ -25,24 +27,40 @@ except grouping and panel identifier columns.}
 Character, factor and logical variables are always categorical.}
 
 \item{group_cols}{Optional columns defining representative groups, such as
-\code{c("COUNTRY", "YEAR")}.}
+\code{c("COUNTRY", "YEAR")}. Missing group values are allowed only in
+descriptive-only mode.}
 
 \item{id_col, year_col}{Farm identifier and optional year columns. Supply
-id_col to count distinct farms (defaults to ID when present); supply
+id_col to count distinct farms (defaults to ID when present), except in
+descriptive-only mode; supply
 year_col as well to estimate panel dependence. Identifiers cannot be
 summarised or used as groups.}
 
 \item{min_farms}{Minimum distinct farms per released group or statistic,
-at least 3. Sparse distributions are suppressed in full. Observed
-extremes and quartiles are not released; bounds are model-based.}
+at least 3. In the default mode, sparse distributions are suppressed;
+observed extremes and quartiles are not released. Ignored in
+descriptive-only mode.}
 
 \item{area_links}{Optional named character vector mapping dependent
-variables to area variables. Crop-family links to _A or _TA columns
-are inferred automatically; explicit links override them.}
+variables to area variables. Crop-family links to selected continuous
+_A or _TA columns are inferred automatically; explicit links override them.
+Must be NULL in descriptive-only mode.}
+
+\item{compute_correlations}{If TRUE (default), estimate correlations
+between continuous variables. If FALSE, skip these calculations;
+panel retention and temporal dependence are still estimated when
+\code{year_col} is supplied. Ignored in descriptive-only mode.}
+
+\item{descriptive_only}{If TRUE, return observed descriptive statistics
+without disclosure controls, correlations or panel calculations. No farm
+identifier is required. Numeric statistics exclude non-finite values;
+categorical counts include a missing-value level when present. The result
+cannot be used with \code{h_generate_mock_fadn()}. Defaults to FALSE.}
 }
 \value{
 An object containing continuous and categorical statistics, group
   weights, variable types and (when available) estimated panel dependence.
+  In descriptive-only mode, a list of continuous and categorical statistics.
 }
 \description{
 Numeric variables are summarised as continuous unless explicitly listed in
@@ -54,8 +72,8 @@ autocorrelation and categorical persistence for use by
 \code{h_generate_mock_fadn()}.
 }
 \details{
-Sparse groups and distributions are removed or suppressed based on distinct
-farm counts. These statistical disclosure controls do not guarantee
-anonymity or differential privacy. Follow the data provider's rules and
-obtain approval before publishing summaries or generated data.
+By default, sparse groups and distributions are removed or suppressed based
+on distinct farm counts. These controls do not guarantee anonymity or
+differential privacy. The descriptive-only mode has no disclosure controls:
+use it locally and obtain approval before sharing its results.
 }

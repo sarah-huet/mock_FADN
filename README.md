@@ -99,8 +99,49 @@ Load `mockFADN`, then pass a data frame of FADN records to
 character, factor and logical columns are categorical. Supply numeric category
 columns explicitly in `categorical`. Group columns are retained in the output
 and their retained frequencies determine how many mock records are allocated
-to each group. A farm identifier is required for disclosure checks, including
-for cross-sections; `ID` is detected automatically when present.
+to each group. For mock generation, a farm identifier is required for
+disclosure checks, including for cross-sections; `ID` is detected
+automatically when present.
+
+### Observed descriptive statistics
+
+For ordinary descriptive statistics, without an identifier or a panel:
+
+```r
+stats <- h_summarise_fadn(real_fadn, group_cols = c("COUNTRY", "YEAR"),
+                          descriptive_only = TRUE)
+stats$continuous_stats
+stats$categorical_stats
+```
+
+Continuous statistics include the observed minimum, quartiles, maximum, mean,
+standard deviation, nonzero share and number of finite observations.
+Non-finite numeric values are excluded and counted in `missing_rate`.
+Categorical statistics include counts and an `NA` level for missing values.
+Groups are optional and can include missing values. No correlations or panel
+statistics are calculated.
+
+**These results have no disclosure controls**, can contain rare labels or
+observed extremes, and must not be shared without the data provider's approval.
+The function emits a warning and returns a plain list that cannot be passed to
+`h_generate_mock_fadn()`. Use the default mode below for mock generation.
+
+### Summary for mock generation
+
+For mock-ready statistics without between-variable correlations, use
+`compute_correlations = FALSE`:
+
+```r
+fadn_stats <- h_summarise_fadn(real_fadn, compute_correlations = FALSE)
+```
+
+This skips the quadratic correlation matrix and its calculations. Mock
+generation then draws continuous variables independently within each group
+unless a separate dependence model is supplied; group differences and area
+links can still produce relationships.
+If `year_col` is supplied, panel retention and temporal dependence are still
+estimated. Correlations remain enabled by default. For wide datasets, also
+select only the variables needed for the mock.
 
 For representative country-by-year cross-sections, include both columns in
 `group_cols`:
@@ -155,7 +196,8 @@ marginal distributions and persistence, not a causal treatment effect.
 
 ## Confidentiality controls
 
-`h_summarise_fadn()` applies these controls before returning its summary:
+In its default mode, `h_summarise_fadn()` applies these controls before
+returning its summary; they do not apply with `descriptive_only = TRUE`:
 
 - Farm IDs are used locally to count **distinct farms**, never exported as
   values. Known ID-named columns are excluded automatically and cannot be
@@ -188,17 +230,20 @@ different categorical variables, and comparisons across overlapping releases
 can still disclose information. Use a higher threshold where required and obtain
 the data provider's approval before publishing; do not treat successful
 execution as clearance for an unedited public release. The controls above apply
-to `h_summarise_fadn()`, not the separate legacy export scripts.
+to the default mode of `h_summarise_fadn()`, not descriptive-only mode or the
+separate legacy export scripts.
 
 ## Coherent synthetic variables
 
-Both cross-sections and panels draw continuous variables using aggregate
-within-group rank correlations, rather than independent marginal draws.
+By default, both cross-sections and panels draw continuous variables using
+aggregate within-group rank correlations, rather than independent marginal draws.
 Farm IDs are newly generated (`FARM_0001`, etc.), never sampled from real IDs.
 
 For crop families, production and related quantities (`_PRQ`, `_SQ`, `_SV`,
 `_TO`, `_FUV`) are linked automatically to the corresponding `_A` area (or
-`_TA` when `_A` is absent). Include both variables in the summary and mock:
+`_TA` when `_A` is not selected), provided both are selected as continuous
+variables. When the area is not selected, the quantity is generated without
+an area constraint. To enforce the link, include both in the summary and mock:
 
 ```r
 wheat_summary <- h_summarise_fadn(
