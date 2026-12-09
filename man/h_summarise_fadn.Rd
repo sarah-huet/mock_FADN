@@ -54,8 +54,9 @@ panel retention and temporal dependence are still estimated when
 \item{descriptive_only}{If TRUE, return observed descriptive statistics
 without disclosure controls, correlations or panel calculations. No farm
 identifier is required. Numeric statistics exclude non-finite values;
-categorical counts include a missing-value level when present. The result
-cannot be used with \code{h_generate_mock_fadn()}. Defaults to FALSE.}
+they include sums and, separately, statistics excluding zeros. Categorical
+counts include a missing-value level when present. The result cannot be used
+with \code{h_generate_mock_fadn()}. Defaults to FALSE.}
 }
 \value{
 An object containing continuous and categorical statistics, group

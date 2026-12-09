@@ -105,6 +105,29 @@ stopifnot(
     all(a_categories$count == 1), all(a_categories$n == 2),
     is.na(b_categories$level), b_categories$count == 1, b_categories$n == 0
 )
+zero_summary <- expect_warning(
+    h_summarise_fadn(
+        data.frame(value = c(0, 0, 2, 4, NA_real_, Inf),
+                   all_zero = c(0, 0, 0, 0, 0, Inf)),
+        descriptive_only = TRUE
+    ),
+    "no disclosure controls"
+)
+value_stats <- zero_summary$continuous_stats[
+    zero_summary$continuous_stats$variable == "value", ]
+all_zero_stats <- zero_summary$continuous_stats[
+    zero_summary$continuous_stats$variable == "all_zero", ]
+stopifnot(
+    value_stats$sum == 6, value_stats$n == 4,
+    value_stats$mean_no_zeros == 3,
+    abs(value_stats$sd_no_zeros - sd(c(2, 4))) < 1e-12,
+    value_stats$min_no_zeros == 2, value_stats$p25_no_zeros == 2.5,
+    value_stats$p50_no_zeros == 3, value_stats$p75_no_zeros == 3.5,
+    value_stats$max_no_zeros == 4,
+    value_stats$sum_no_zeros == 6, value_stats$n_no_zeros == 2,
+    all_zero_stats$sum == 0, all_zero_stats$n_no_zeros == 0,
+    all_zero_stats$sum_no_zeros == 0, is.na(all_zero_stats$mean_no_zeros)
+)
 expect_error(h_generate_mock_fadn(observed), "summary must be returned")
 ungrouped <- expect_warning(
     h_summarise_fadn(observations, variables = "value", year_col = "YEAR",

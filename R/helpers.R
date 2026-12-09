@@ -841,9 +841,10 @@ h_generate_mock_child_panel <- function(parent_latent,
 #'   \code{year_col} is supplied. Ignored in descriptive-only mode.
 #' @param descriptive_only If TRUE, return observed descriptive statistics
 #'   without disclosure controls, correlations or panel calculations. No farm
-#'   identifier is required. Numeric statistics exclude non-finite values;
-#'   categorical counts include a missing-value level when present. The result
-#'   cannot be used with \code{h_generate_mock_fadn()}. Defaults to FALSE.
+#'   identifier is required. Numeric statistics exclude non-finite values and
+#'   include sums and, separately, statistics excluding zeros; categorical
+#'   counts include a missing-value level when present. The result cannot be
+#'   used with \code{h_generate_mock_fadn()}. Defaults to FALSE.
 #' @return An object containing continuous and categorical statistics, group
 #'   weights, variable types and (when available) estimated panel dependence.
 #'   In descriptive-only mode, a list of continuous and categorical statistics.
@@ -1038,10 +1039,20 @@ h_summarise_fadn <- function(data,
             if (!safe) suppressed_stats <- TRUE
             values <- x[ok]
             if (!safe) values <- numeric(0)
+            nonzero_values <- values[values != 0]
             m <- if (length(values)) mean(values) else NA_real_
             s <- if (length(values) > 1) stats::sd(values) else NA_real_
             q <- if (descriptive_only && length(values)) {
                 stats::quantile(values, c(0, .25, .5, .75, 1), names = FALSE)
+            } else rep(NA_real_, 5)
+            nonzero_mean <- if (descriptive_only && length(nonzero_values)) {
+                mean(nonzero_values)
+            } else NA_real_
+            nonzero_sd <- if (descriptive_only && length(nonzero_values) > 1) {
+                stats::sd(nonzero_values)
+            } else NA_real_
+            nonzero_q <- if (descriptive_only && length(nonzero_values)) {
+                stats::quantile(nonzero_values, c(0, .25, .5, .75, 1), names = FALSE)
             } else rep(NA_real_, 5)
             row <- data.frame(
                 variable = v,
@@ -1051,6 +1062,16 @@ h_summarise_fadn <- function(data,
                     all(values >= 0)) 0 else m - 3 * s,
                 p25 = q[2], p50 = q[3], p75 = q[4],
                 max = if (descriptive_only) q[5] else m + 3 * s,
+                sum = if (descriptive_only && length(values)) sum(values) else NA_real_,
+                mean_no_zeros = nonzero_mean,
+                sd_no_zeros = nonzero_sd,
+                min_no_zeros = nonzero_q[1],
+                p25_no_zeros = nonzero_q[2],
+                p50_no_zeros = nonzero_q[3],
+                p75_no_zeros = nonzero_q[4],
+                max_no_zeros = nonzero_q[5],
+                sum_no_zeros = if (descriptive_only) sum(nonzero_values) else NA_real_,
+                n_no_zeros = if (descriptive_only) length(nonzero_values) else NA_integer_,
                 p_nonzero = if (length(values)) mean(values != 0) else NA_real_,
                 n = if (safe) length(values) else NA_integer_,
                 missing_rate = if (safe) mean(!is.finite(x)) else 1,
@@ -1106,7 +1127,10 @@ h_summarise_fadn <- function(data,
         do.call(rbind, cont_rows)
     } else {
         empty_stats(c("variable", "mean", "sd", "min", "p25", "p50",
-                      "p75", "max", "p_nonzero", "n", "missing_rate"))
+                      "p75", "max", "sum", "mean_no_zeros", "sd_no_zeros",
+                      "min_no_zeros", "p25_no_zeros", "p50_no_zeros",
+                      "p75_no_zeros", "max_no_zeros", "sum_no_zeros",
+                      "n_no_zeros", "p_nonzero", "n", "missing_rate"))
     }
     categorical_stats <- if (length(cat_rows)) {
         do.call(rbind, cat_rows)
